@@ -1,0 +1,24 @@
+{
+  "encabezado": {
+    "referencia": "M06894/25",
+    "rfc": "HSO200602PH2",
+    "cp": "06500",
+    "direccion": "AVENIDA PASEO DE LA REFORMA, COLONIA CUAUHTEMOC, NO. EXT. 483, NO. INT. PISO 24 2 , CUAUHTEMOC Pedimento: 5009615\nC.P. 06500 R.F.C. HSO200602PH2 Operación: IMPORTACIÓN\nClave Ped.: A1\nProveedor / Destinatario"
+  },
+  "operacion": {
+    "pedimento": "5009615",
+    "tipo_operacion": "IMPORTACI",
+    "clave_pedimento": "A1"
+  },
+  "proveedor": {
+    "nombre": "HYOSUNG TNS INC.",
+    "tax_id": "1208130675",
+    "vinculacion": "SI",
+    "direccion": "NO. EXT. 483, NO. INT. PISO 24 2 , CUAUHTEMOC Pedimento: 5009615\nC.P. 06500 R.F.C. HSO200602PH2 Operación: IMPORTACIÓN\nClave Ped.: A1\nProveedor / Destinatario\nHYOSUNG TNS INC.\nSUSEO BLDG, NO. EXT. 281, NO. INT. 19TH FL GWANGPYEONG-RO GANGNAM-GU, SEOUL KOR\nC.P.S/N\nTAX ID 1208130675 Existe Vinculación: SI"
+  },
+  "factura": {
+    "moneda": "HYO",
+    "numero_factura": "NHMX251024-V-01"
+  },
+  "items": []
+}
