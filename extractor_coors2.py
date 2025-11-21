@@ -1,6 +1,8 @@
 import re
 from typing import List, Dict, Any, Optional
 
+import pdfplumber
+
 class COVEDocumentParser:
     """
     Parser completo para documentos COVE basado en coordenadas de pdfplumber.
@@ -45,42 +47,6 @@ class COVEDocumentParser:
             'submodelo': (400, 490),
             'serie': (490, 600)
         }
-    
-    def parse_document(self, text_data: str) -> Dict[str, Any]:
-        """
-        Parsea el documento completo y retorna estructura con todos los datos.
-        
-        Args:
-            text_data: String con formato "palabra: x0=X, top=Y"
-        
-        Returns:
-            Diccionario con estructura completa del documento
-        """
-        # Extraer palabras con coordenadas
-        words = self._parse_coordinates(text_data)
-        
-        # Extraer cada sección
-        document = {
-            'header': self._extract_header(words),
-            'empresa': self._extract_empresa(words),
-            'proveedor': self._extract_proveedor(words),
-            'factura': self._extract_factura(words),
-            'items': self._extract_items(words)
-        }
-        
-        return document
-    
-    def _parse_coordinates(self, text_data: str) -> List[Dict[str, Any]]:
-        """Extrae palabras con sus coordenadas del texto."""
-        words = []
-        for line in text_data.strip().split('\n'):
-            match = re.match(r'(.+?):\s*x0=([\d.]+),\s*top=([\d.]+)', line)
-            if match:
-                word = match.group(1).strip()
-                x0 = float(match.group(2))
-                top = float(match.group(3))
-                words.append({'text': word, 'x0': x0, 'top': top})
-        return words
     
     def _extract_header(self, words: List[Dict]) -> Dict[str, str]:
         """Extrae campos estáticos del encabezado (columna derecha)."""
@@ -379,167 +345,49 @@ class COVEDocumentParser:
                 lines[word['top']] = [word]
         
         return lines
-
+    
+    def parse_pdf(self, pdf_path: str) -> Dict[str, Any]:
+        """Método principal para producción."""
+        words = self._extract_words_from_pdf(pdf_path)
+        return self._parse_words(words)
+    
+    def _extract_words_from_pdf(self, pdf_path: str) -> List[Dict]:
+        """Extrae palabras de todas las páginas."""
+        with pdfplumber.open(pdf_path) as pdf:
+            all_words = []
+            for page_num, page in enumerate(pdf.pages):
+                words = page.extract_words()
+                # Agregar info de página
+                for w in words:
+                    w['page'] = page_num
+                all_words.extend(words)
+        return all_words
+    
+    def _parse_words(self, words: List[Dict]) -> Dict[str, Any]:
+        """Parsea palabras a estructura de documento."""
+        return {
+            'header': self._extract_header(words),
+            'empresa': self._extract_empresa(words),
+            'proveedor': self._extract_proveedor(words),
+            'factura': self._extract_factura(words),
+            'items': self._extract_items(words)
+        }
+    
+    # Método auxiliar solo para debugging
+    def debug_show_coords(self, pdf_path: str) -> str:
+        """Solo para debugging - muestra coordenadas en formato legible."""
+        words = self._extract_words_from_pdf(pdf_path)
+        lines = [f"{w['text']}: x0={w['x0']:.1f}, top={w['top']:.1f}, page={w['page']}" 
+                 for w in words]
+        return "\n".join(lines)       
 
 # Ejemplo de uso
 if __name__ == "__main__":
     import json
-    
-    # Ejemplo con datos reales
-    sample_text = """
-    x0=216.4675, top=32.07650000000001
-        de: x0=268.2946, top=32.07650000000001
-        COVE's: x0=285.5743, top=32.07650000000001
-        por: x0=332.3056, top=32.07650000000001
-        Glosar: x0=354.8932, top=32.07650000000001
-        Pag.: x0=511.8425, top=30.57650000000001
-        1: x0=542.5925, top=30.57650000000001
-        19/11/2025: x0=522.5925, top=47.91250000000002
-        09:32: x0=524.0925, top=59.91250000000002
-        a.m.: x0=551.4485, top=59.91250000000002
-        Pat:: x0=225.3425, top=66.66250000000002
-        3178: x0=246.368, top=66.66250000000002
-        Adu:: x0=342.3425, top=66.66250000000002
-        160: x0=366.82349999999997, top=66.66250000000002
-        CSAAIWIN: x0=28.8425, top=82.51249999999993
-        HYOSUNG: x0=23.5925, top=95.99849999999992
-        SOLUTIONS: x0=64.7021, top=95.99849999999992
-        S.: x0=111.20509999999999, top=95.99849999999992
-        DE: x0=120.40319999999998, top=95.99849999999992
-        R.L.: x0=133.15329999999997, top=95.99849999999992
-        DE: x0=149.07279999999997, top=95.99849999999992
-        C.V.: x0=161.82289999999998, top=95.99849999999992
-        Referencia:: x0=442.8425, top=95.99849999999992
-        M06894/25: x0=502.8425, top=95.99849999999992
-        AVENIDA: x0=24.3425, top=105.74849999999992
-        PASEO: x0=59.9993, top=105.74849999999992
-        DE: x0=88.52589999999998, top=105.74849999999992
-        LA: x0=101.22919999999999, top=105.74849999999992
-        REFORMA,: x0=112.60450000000002, top=105.74849999999992
-        COLONIA: x0=155.1544, top=105.74849999999992
-        CUAUHTEMOC,: x0=191.69919999999993, top=105.74849999999992
-        NO.: x0=250.94439999999986, top=105.74849999999992
-        EXT.: x0=266.5487999999998, top=105.74849999999992
-        483,: x0=285.5022999999999, top=105.74849999999992
-        NO.: x0=302.23979999999983, top=105.74849999999992
-        INT.: x0=317.8441999999999, top=105.74849999999992
-        PISO: x0=334.12569999999994, top=105.74849999999992
-        24: x0=354.4152, top=105.74849999999992
-        2: x0=364.90250000000003, top=105.74849999999992
-        ,: x0=371.1527000000001, top=105.74849999999992
-        CUAUHTEMOC: x0=375.1789000000001, top=105.74849999999992
-        Pedimento:: x0=442.8425, top=104.99849999999992
-        5009615: x0=502.8425, top=104.99849999999992
-        C.P.: x0=24.3425, top=114.74849999999992
-        06500: x0=49.8425, top=114.99849999999992
-        R.F.C.: x0=151.0925, top=114.99849999999992
-        HSO200602PH2: x0=187.8425, top=114.99849999999992
-        Operación:: x0=442.8425, top=113.99849999999992
-        IMPORTACIÓN: x0=503.5925, top=113.99849999999992
-        Clave: x0=442.8425, top=122.99849999999992
-        Ped.:: x0=465.04949999999997, top=122.99849999999992
-        A1: x0=502.8425, top=122.99849999999992
-        Proveedor: x0=23.5925, top=132.11659999999995
-        /: x0=68.43350000000002, top=132.11659999999995
-        Destinatario: x0=73.49130000000004, top=132.11659999999995
-        HYOSUNG: x0=23.5925, top=139.86659999999995
-        TNS: x0=64.1957, top=139.86659999999995
-        INC.: x0=81.3853, top=139.86659999999995
-        SUSEO: x0=23.5925, top=148.61659999999995
-        BLDG,: x0=52.7829, top=148.61659999999995
-        NO.: x0=77.9733, top=148.61659999999995
-        EXT.: x0=93.72690000000001, top=148.61659999999995
-        281,: x0=112.86690000000006, top=148.61659999999995
-        NO.: x0=129.7909000000001, top=148.61659999999995
-        INT.: x0=145.54450000000014, top=148.61659999999995
-        19TH: x0=162.01250000000016, top=148.61659999999995
-        FL: x0=182.9285000000002, top=148.61659999999995
-        GWANGPYEONG-RO: x0=193.96770000000024, top=148.61659999999995
-        GANGNAM-GU,: x0=273.5957000000003, top=148.61659999999995
-        SEOUL: x0=331.9605, top=148.61659999999995
-        KOR: x0=362.3132999999999, top=148.61659999999995
-        C.P.S/N: x0=23.5925, top=157.11659999999995
-        TAX: x0=23.5925, top=165.86659999999995
-        ID: x0=40.6925, top=165.86659999999995
-        1208130675: x0=60.3425, top=165.86659999999995
-        Existe: x0=446.5925, top=165.86659999999995
-        Vinculación:: x0=471.0107, top=165.86659999999995
-        SI: x0=529.8425, top=165.86659999999995
-        Factura/Fecha:: x0=25.8425, top=176.4197999999999
-        NHMX251024-V-01: x0=84.3425, top=174.9627999999999
-        Subdivisión:: x0=499.0925, top=176.4197999999999
-        NO: x0=567.3425, top=176.4197999999999
-        24/10/2025: x0=237.3425, top=185.4197999999999
-        Cert.: x0=499.0925, top=185.4197999999999
-        de: x0=518.6854999999999, top=185.4197999999999
-        Origen:: x0=529.822, top=185.4197999999999
-        NO: x0=567.3425, top=185.4197999999999
-        No.: x0=25.8425, top=194.6697999999999
-        de: x0=40.5937, top=194.6697999999999
-        Exportador:: x0=51.7731, top=194.6697999999999
-        Cons: x0=22.0925, top=217.6697999999999
-        Descripción: x0=138.3425, top=217.6697999999999
-        Cant.: x0=310.8425, top=217.6697999999999
-        UMC: x0=330.8185, top=217.6697999999999
-        UMC: x0=358.0925, top=217.6697999999999
-        Precio: x0=385.0925, top=217.6697999999999
-        Unit.: x0=409.4964, top=217.6697999999999
-        Valor: x0=451.8425, top=217.6697999999999
-        ME: x0=472.25969999999995, top=217.6697999999999
-        USD: x0=490.0925, top=217.6697999999999
-        Valor: x0=539.5925, top=217.6697999999999
-        USD: x0=560.2989, top=217.6697999999999
-        Marca: x0=90.3425, top=227.4197999999999
-        Modelo: x0=246.8425, top=227.4197999999999
-        Submodelo: x0=403.0925, top=227.4197999999999
-        No.: x0=491.7175, top=227.4197999999999
-        Serie: x0=506.2347, top=227.4197999999999
-        /: x0=526.8985, top=227.4197999999999
-        No.: x0=531.2691, top=227.4197999999999
-        de: x0=545.7863, top=227.4197999999999
-        Parte: x0=556.7901999999999, top=227.4197999999999
-        1: x0=28.2175, top=237.28199999999993
-        CAJEROS: x0=44.5925, top=237.28199999999993
-        AUTOMATICOS: x0=82.8117, top=237.28199999999993
-        (CON: x0=141.0245, top=237.28199999999993
-        SUS: x0=162.57049999999995, top=237.28199999999993
-        PARTES: x0=180.34809999999993, top=237.28199999999993
-        Y: x0=213.01489999999995, top=237.28199999999993
-        ACCESORIOS: x0=220.12769999999995, top=237.28199999999993
-        PARA: x0=273.23609999999996, top=237.28199999999993
-        38.000: x0=329.0925, top=237.28199999999993
-        6: x0=374.3425, top=237.28199999999993
-        7,500.00: x0=398.8425, top=237.28199999999993
-        285,000.00: x0=479.5925, top=237.28199999999993
-        285,000.0000: x0=537.3425, top=237.28199999999993
-        SU: x0=44.5925, top=247.78199999999993
-        CORRECTO: x0=56.76390000000001, top=247.78199999999993
-        Y: x0=101.27010000000001, top=247.78199999999993
-        BUEN: x0=108.05370000000002, top=247.78199999999993
-        FUNCIONAMIENTO): x0=130.56070000000003, top=247.78199999999993
-        HYOSUNG: x0=46.0925, top=256.1339999999999
-        MONIMAX: x0=157.0925, top=256.8409999999999
-        5700: x0=196.2245, top=256.8409999999999
-        EN: x0=480.5925, top=256.8409999999999
-        HOJA: x0=493.5211, top=256.8409999999999
-        ANEXA: x0=516.4021, top=256.8409999999999
-        285,000.00: x0=479.5925, top=267.41189999999995
-        285,000.00: x0=548.8425, top=267.41189999999995
-        Observaciones: x0=166.9675, top=277.91189999999995
-        del: x0=229.68749999999997, top=277.91189999999995
-        COVE: x0=244.3675, top=277.91189999999995
-        conforme: x0=270.3835, top=277.91189999999995
-        a: x0=311.0715, top=277.91189999999995
-        la: x0=318.19149999999996, top=277.91189999999995
-        regla: x0=327.7594999999999, top=277.91189999999995
-        1.9.16: x0=350.4474999999999, top=277.91189999999995
-        de: x0=376.4794999999998, top=277.91189999999995
-        las: x0=388.7114999999998, top=277.91189999999995
-        RCGMCE.: x0=402.95149999999967, top=277.91189999999995
-        CASA-CSAAIWIN: x0=505.0925, top=752.4
-    """
-    
     parser = COVEDocumentParser()
-    document = parser.parse_document(sample_text)
+    path = r"pdfs/cove xl.pdf"
+    document = parser.parse_pdf(path)
+    coors = parser.debug_show_coords(path)
     
     print(json.dumps(document, indent=2, ensure_ascii=False))
+    # print(coors)
