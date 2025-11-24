@@ -1,7 +1,7 @@
 import re
-from typing import List, Dict, Any, Optional
-
+from typing import List, Dict, Any, Optional,Tuple
 import pdfplumber
+from dataclasses import dataclass
 
 class COVEDocumentParser:
     """
@@ -9,7 +9,11 @@ class COVEDocumentParser:
     Extrae encabezado, datos de empresa, proveedor e items.
     """
     
-    def __init__(self):
+    def __init__(self, pdf_path: str):
+        
+        self.pdf_path = pdf_path
+        self.pdf = pdfplumber.open(pdf_path)
+        
         # Rangos de coordenadas Y (top) para secciones de header
         self.FECHA_TOP = (47, 60)  # Fecha y hora
         self.PAT_ADU_TOP = (66, 67)  # Pat y Adu
@@ -24,29 +28,32 @@ class COVEDocumentParser:
         self.FACTURA_TOP = (174, 177)  # Factura y fecha
         self.FACTURA_FECHA_TOP = (185, 186)  # Fecha de factura
         
-        # Rangos de coordenadas Y para items
-        self.ITEM_HEADER_TOP = 217.67
-        self.ITEM_START_TOP = 237.28
-        self.ITEM_END_TOP = 270.0
-        
         # Rangos X para campos del lado derecho (estáticos)
         self.RIGHT_COLUMN_X = 442  # Inicio de columna derecha
         self.RIGHT_VALUE_X = 502  # Valores de columna derecha
+    
+    
+    def get_words_in_region(self, x0: float, top: float, x1: float, bottom: float,
+                        page_num: int = 0) -> List[str]:
+
+        page = self.pdf.pages[page_num]
+        words = page.extract_words()
         
-        # Rangos X para columnas de items
-        self.ITEM_COLUMNS = {
-            'cons': (22, 40),
-            'descripcion': (40, 310),
-            'cantidad': (310, 350),
-            'umc': (350, 395),
-            'precio_unit': (395, 450),
-            'valor_me': (450, 490),
-            'valor_usd': (490, 600),
-            'marca': (40, 150),
-            'modelo': (150, 400),
-            'submodelo': (400, 490),
-            'serie': (490, 600)
-        }
+        results = [] 
+
+        for w in words:
+            word_center_x = (w['x0'] + w['x1']) / 2
+            word_center_y = (w['top'] + w['bottom']) / 2
+
+            if (x0 <= word_center_x <= x1 and top <= word_center_y <= bottom):
+                results.append(w['text'])  
+        
+        return self.join_words(results) 
+        
+    def join_words(self, valores):
+        if not valores:
+            return None
+        return " ".join(valores)
     
     def _extract_header(self, words: List[Dict]) -> Dict[str, str]:
         """Extrae campos estáticos del encabezado (columna derecha)."""
@@ -133,7 +140,7 @@ class COVEDocumentParser:
     def _extract_proveedor(self, words: List[Dict]) -> Dict[str, Any]:
         """Extrae datos del proveedor/destinatario."""
         proveedor = {
-            'nombre': None,
+            'nombre': None, #QUITAR NO EXPORTADOR
             'direccion': None,
             'cp': None,
             'tax_id': None,
@@ -172,11 +179,16 @@ class COVEDocumentParser:
     def _extract_factura(self, words: List[Dict]) -> Dict[str, str]:
         """Extrae datos de factura."""
         factura = {
-            'numero': None,
-            'fecha': None,
+            'numero_factura': None,
+            'fecha_factura': None,
+            'op_vucem': None,
+            'num_exportador': None,
+            'no_cove' : None,
+            'fec_de_recepcion' : None,
+            'no_certificado': None,            
             'subdivision': None,
             'cert_origen': None,
-            'num_exportador': None
+            'sello': None
         }
         
         # Número de factura (top ~175)
@@ -186,7 +198,7 @@ class COVEDocumentParser:
         
         for i, w in enumerate(factura_words):
             if w['text'] == 'Factura/Fecha:' and i + 1 < len(factura_words):
-                factura['numero'] = factura_words[i + 1]['text']
+                factura['numero_factura'] = factura_words[i + 1]['text']
         
         # Fecha de factura (top ~185)
         fecha_words = [w for w in words 
@@ -195,7 +207,7 @@ class COVEDocumentParser:
         
         for w in fecha_words:
             if '/' in w['text'] and len(w['text']) == 10:
-                factura['fecha'] = w['text']
+                factura['fecha_factura'] = w['text']
         
         # Campos del lado derecho
         right_factura = [w for w in words 
@@ -208,143 +220,21 @@ class COVEDocumentParser:
             elif w['text'] == 'Origen:' and i + 1 < len(right_factura):
                 factura['cert_origen'] = right_factura[i + 1]['text']
         
-        # No. de Exportador (top ~195)
-        exp_words = [w for w in words if 194 <= w['top'] < 196]
-        for i, w in enumerate(exp_words):
-            if w['text'] == 'Exportador:' and i + 1 < len(exp_words):
-                # Puede estar vacío
-                factura['num_exportador'] = exp_words[i + 1]['text'] if i + 1 < len(exp_words) else None
+
         
+        #EXTRAER NUEVOS CAMPOS CON EL NUEVO METODO QUE EXTRAE POR REGION
+        factura['no_cove'] = self.get_words_in_region(363, 177, 428, 185)
+        factura['op_vucem'] = self.get_words_in_region(85, 186, 125, 194)
+        factura['num_exportador'] = None
+        factura['no_certificado'] = self.get_words_in_region(362, 195, 452, 203)
+
+        sello_text = self.get_words_in_region(20, 201, 581, 212)
+        factura['sello'] = sello_text.replace('Sello:', '').strip() if sello_text else None
+        
+        factura_text = self.get_words_in_region(319.87, 185.42, 403.05, 193.42) 
+        factura['fec_de_recepcion'] = factura_text.replace('Recepción:', '').strip() if sello_text else None
+
         return factura
-    
-    def _extract_items(self, words: List[Dict]) -> List[Dict[str, Any]]:
-        """Extrae los items del documento."""
-        items = []
-        
-        # Filtrar palabras en el rango de items
-        item_words = [w for w in words 
-                     if self.ITEM_START_TOP <= w['top'] < self.ITEM_END_TOP]
-        
-        # Agrupar por líneas
-        lines = self._group_by_lines(item_words)
-        
-        current_item = None
-        
-        for line_top, line_words in sorted(lines.items()):
-            # Verificar si es inicio de nuevo item (consecutivo)
-            cons_words = [w for w in line_words 
-                         if self.ITEM_COLUMNS['cons'][0] <= w['x0'] < self.ITEM_COLUMNS['cons'][1]]
-            
-            if cons_words and cons_words[0]['text'].isdigit():
-                # Guardar item anterior
-                if current_item:
-                    current_item['descripcion'] = ' '.join(current_item['descripcion'])
-                    items.append(current_item)
-                
-                # Nuevo item
-                current_item = {
-                    'consecutivo': cons_words[0]['text'],
-                    'descripcion': [],
-                    'cantidad': None,
-                    'umc': None,
-                    'precio_unitario': None,
-                    'valor_me': None,
-                    'valor_usd': None,
-                    'marca': None,
-                    'modelo': None,
-                    'submodelo': None,
-                    'numero_serie': None
-                }
-                
-                # Extraer campos de la primera línea
-                desc_words = [w for w in line_words 
-                            if self.ITEM_COLUMNS['descripcion'][0] <= w['x0'] < self.ITEM_COLUMNS['descripcion'][1]]
-                current_item['descripcion'].extend([w['text'] for w in desc_words])
-                
-                cant_words = [w for w in line_words 
-                            if self.ITEM_COLUMNS['cantidad'][0] <= w['x0'] < self.ITEM_COLUMNS['cantidad'][1]]
-                if cant_words:
-                    current_item['cantidad'] = cant_words[0]['text']
-                
-                umc_words = [w for w in line_words 
-                           if self.ITEM_COLUMNS['umc'][0] <= w['x0'] < self.ITEM_COLUMNS['umc'][1]]
-                if umc_words:
-                    current_item['umc'] = umc_words[0]['text']
-                
-                precio_words = [w for w in line_words 
-                              if self.ITEM_COLUMNS['precio_unit'][0] <= w['x0'] < self.ITEM_COLUMNS['precio_unit'][1]]
-                if precio_words:
-                    current_item['precio_unitario'] = ' '.join([w['text'] for w in precio_words])
-                
-                valor_me_words = [w for w in line_words 
-                                if self.ITEM_COLUMNS['valor_me'][0] <= w['x0'] < self.ITEM_COLUMNS['valor_me'][1]]
-                if valor_me_words:
-                    current_item['valor_me'] = ' '.join([w['text'] for w in valor_me_words])
-                
-                valor_usd_words = [w for w in line_words 
-                                 if self.ITEM_COLUMNS['valor_usd'][0] <= w['x0'] < self.ITEM_COLUMNS['valor_usd'][1]]
-                if valor_usd_words:
-                    current_item['valor_usd'] = ' '.join([w['text'] for w in valor_usd_words])
-            
-            elif current_item:
-                # Línea de marca/modelo/serie (top ~256-257)
-                if 255 <= line_top <= 258:
-                    marca_words = [w for w in line_words 
-                                 if self.ITEM_COLUMNS['marca'][0] <= w['x0'] < self.ITEM_COLUMNS['marca'][1]]
-                    if marca_words:
-                        current_item['marca'] = ' '.join([w['text'] for w in marca_words])
-                    
-                    modelo_words = [w for w in line_words 
-                                  if self.ITEM_COLUMNS['modelo'][0] <= w['x0'] < self.ITEM_COLUMNS['modelo'][1]]
-                    if modelo_words:
-                        current_item['modelo'] = ' '.join([w['text'] for w in modelo_words])
-                    
-                    submodelo_words = [w for w in line_words 
-                                     if self.ITEM_COLUMNS['submodelo'][0] <= w['x0'] < self.ITEM_COLUMNS['submodelo'][1]]
-                    if submodelo_words:
-                        current_item['submodelo'] = ' '.join([w['text'] for w in submodelo_words])
-                    
-                    serie_words = [w for w in line_words 
-                                 if self.ITEM_COLUMNS['serie'][0] <= w['x0'] < self.ITEM_COLUMNS['serie'][1]]
-                    if serie_words:
-                        current_item['numero_serie'] = ' '.join([w['text'] for w in serie_words])
-                
-                # Continuación de descripción (top ~247-248)
-                elif 245 <= line_top <= 250:
-                    desc_words = [w for w in line_words 
-                                if self.ITEM_COLUMNS['descripcion'][0] <= w['x0'] < self.ITEM_COLUMNS['descripcion'][1]]
-                    current_item['descripcion'].extend([w['text'] for w in desc_words])
-                
-                # Línea de totales (top ~267)
-                elif 265 <= line_top <= 270:
-                    valor_words = [w for w in line_words 
-                                 if w['x0'] >= self.ITEM_COLUMNS['valor_me'][0]]
-                    if len(valor_words) >= 2:
-                        current_item['valor_me'] = valor_words[0]['text']
-                        current_item['valor_usd'] = valor_words[1]['text']
-        
-        # Guardar último item
-        if current_item:
-            current_item['descripcion'] = ' '.join(current_item['descripcion'])
-            items.append(current_item)
-        
-        return items
-    
-    def _group_by_lines(self, words: List[Dict], tolerance: float = 1.0) -> Dict[float, List[Dict]]:
-        """Agrupa palabras por líneas basándose en coordenadas Y similares."""
-        lines = {}
-        for word in words:
-            found = False
-            for line_top in lines.keys():
-                if abs(line_top - word['top']) <= tolerance:
-                    lines[line_top].append(word)
-                    found = True
-                    break
-            
-            if not found:
-                lines[word['top']] = [word]
-        
-        return lines
     
     def parse_pdf(self, pdf_path: str) -> Dict[str, Any]:
         """Método principal para producción."""
@@ -370,24 +260,481 @@ class COVEDocumentParser:
             'empresa': self._extract_empresa(words),
             'proveedor': self._extract_proveedor(words),
             'factura': self._extract_factura(words),
-            'items': self._extract_items(words)
         }
     
-    # Método auxiliar solo para debugging
     def debug_show_coords(self, pdf_path: str) -> str:
-        """Solo para debugging - muestra coordenadas en formato legible."""
+        """muestra coordenadas en formato legible."""
         words = self._extract_words_from_pdf(pdf_path)
         lines = [f"{w['text']}: x0={w['x0']:.1f}, top={w['top']:.1f}, page={w['page']}" 
                  for w in words]
-        return "\n".join(lines)       
+        return "\n".join(lines)  
+        
 
-# Ejemplo de uso
+@dataclass
+class ItemCOVE:
+    """Estructura de datos para un item del COVE"""
+    consecutivo: Optional[str] = None
+    descripcion: Optional[str] = None
+    cantidad: Optional[str] = None
+    umc: Optional[str] = None
+    precio_unitario: Optional[str] = None
+    valor_me: Optional[str] = None
+    valor_usd: Optional[str] = None
+    marca: Optional[str] = None
+    modelo: Optional[str] = None
+    submodelo: Optional[str] = None
+    numero_serie: Optional[str] = None
+
+@dataclass
+class DocumentoCOVE:
+    """Estructura completa del documento COVE con items y totales"""
+    items: List[ItemCOVE]
+    total_valor_me: Optional[float] = None
+    total_valor_usd: Optional[float] = None
+
+class COVEItemExtractor:
+    """Extractor mejorado de items de documentos COVE con manejo flexible de estructuras"""
+    
+    def __init__(self, pdf_path: str):
+        self.pdf_path = pdf_path
+        self.pdf = pdfplumber.open(pdf_path)
+        
+        # Coordenadas Y para detección de secciones
+        self.ITEM_HEADER_TOP = 217.67
+        self.OBSERVACIONES_KEYWORD = "Observaciones"
+        self.TOTAL_TOP_MIN = 637  # Línea de totales (inicio) - se ajustará dinámicamente
+        
+        # Rangos X para columnas principales (ajustados)
+        self.COL_CONS_X = (20, 43)
+        self.COL_DESC_X = (43, 315)
+        self.COL_CANT_X = (310, 358)
+        self.COL_UMC_X = (358, 385)
+        self.COL_PRECIO_X = (385, 450)
+        self.COL_VALOR_ME_X = (450, 530)
+        self.COL_VALOR_USD_X = (530, 600)
+        
+        # Para campos secundarios (marca, modelo, etc.) - Rangos precisos
+        self.COL_MARCA_X = (43.00, 151.67)
+        self.COL_MODELO_X = (153.67, 355.67)
+        self.COL_SUBMODELO_X = (359.00, 466.33)
+        self.COL_SERIE_X = (471.00, 575.00)
+        
+        # Heights característicos
+        self.HEIGHT_MARCA = 7.0
+        self.HEIGHT_DESC_MODELO = 8.0
+        self.HEIGHT_TOLERANCE = 0.5  # Tolerancia para comparación de heights
+    
+    def _find_observaciones_top(self, words: List[Dict]) -> Optional[float]:
+        """
+        Encuentra la coordenada Y donde comienza 'Observaciones'.
+        Retorna el top de la línea que está 2 palabras antes de 'Observaciones'.
+        """
+        # Buscar la palabra "Observaciones"
+        for i, word in enumerate(words):
+            if word['text'].strip().lower() == self.OBSERVACIONES_KEYWORD.lower():
+                # Retroceder 2 palabras antes de "Observaciones"
+                # Buscar palabras en la misma línea o líneas anteriores
+                target_top = word['top']
+                
+                # Obtener palabras antes de "Observaciones" en la misma región Y
+                words_before = [w for w in words[:i] if abs(w['top'] - target_top) <= 15]
+                
+                if len(words_before) >= 2:
+                    # Tomar la segunda palabra antes
+                    return words_before[-2]['top']
+                elif words_before:
+                    # Si hay menos de 2 palabras, tomar la primera disponible
+                    return words_before[0]['top']
+                else:
+                    # Si no hay palabras antes, usar el top de "Observaciones"
+                    return target_top
+        
+        return None
+    
+    def _is_in_range(self, value: float, range_tuple: Tuple[float, float]) -> bool:
+        """Verifica si un valor está dentro de un rango"""
+        return range_tuple[0] <= value <= range_tuple[1]
+    
+    def _get_word_height(self, word: Dict) -> float:
+        """Calcula y retorna el height de una palabra"""
+        return round(word['bottom'] - word['top'], 2)
+    
+    def _is_marca_height(self, word: Dict) -> bool:
+        """Verifica si una palabra tiene el height característico de marca (7)"""
+        height = self._get_word_height(word)
+        return abs(height - self.HEIGHT_MARCA) <= self.HEIGHT_TOLERANCE
+    
+    def _is_desc_modelo_height(self, word: Dict) -> bool:
+        """Verifica si una palabra tiene el height característico de descripción/modelo (8)"""
+        height = self._get_word_height(word)
+        return abs(height - self.HEIGHT_DESC_MODELO) <= self.HEIGHT_TOLERANCE
+    
+    def _get_words_in_column(self, words: List[Dict], x_range: Tuple[float, float]) -> List[Dict]:
+        """Obtiene palabras dentro de un rango X específico"""
+        return [w for w in words if self._is_in_range(w['x0'], x_range) or 
+                self._is_in_range((w['x0'] + w['x1']) / 2, x_range)]
+    
+    def _group_words_by_proximity(self, words: List[Dict], y_tolerance: float = 3.0) -> List[List[Dict]]:
+        """Agrupa palabras por proximidad vertical"""
+        if not words:
+            return []
+        
+        sorted_words = sorted(words, key=lambda w: w['top'])
+        groups = []
+        current_group = [sorted_words[0]]
+        
+        for word in sorted_words[1:]:
+            if abs(word['top'] - current_group[-1]['top']) <= y_tolerance:
+                current_group.append(word)
+            else:
+                groups.append(current_group)
+                current_group = [word]
+        
+        if current_group:
+            groups.append(current_group)
+        
+        return groups
+    
+    def _join_words(self, words: List[Dict]) -> str:
+        """Une palabras ordenadas por posición horizontal"""
+        if not words:
+            return ""
+        sorted_words = sorted(words, key=lambda w: w['x0'])
+        return ' '.join(w['text'].strip() for w in sorted_words if w['text'].strip())
+    
+    def _detect_item_blocks(self, words: List[Dict]) -> List[Dict]:
+        """
+        Detecta bloques de items basándose en consecutivos numéricos.
+        Excluye todo lo que esté después de 2 palabras antes de "Observaciones".
+        Retorna lista de diccionarios con info de cada bloque.
+        """
+        # Encontrar donde empiezan las observaciones
+        observaciones_top = self._find_observaciones_top(words)
+        if observaciones_top:
+            end_limit = observaciones_top
+        else:
+            end_limit = self.TOTAL_TOP_MIN
+        
+        # Filtrar palabras después del header y antes de observaciones/totales
+        item_words = [w for w in words if w['top'] > self.ITEM_HEADER_TOP and 
+                      w['top'] < end_limit]
+        
+        # Buscar consecutivos (números en la primera columna)
+        consecutivos_words = self._get_words_in_column(item_words, self.COL_CONS_X)
+        
+        # Filtrar solo números válidos como consecutivos
+        valid_consecutivos = []
+        for w in consecutivos_words:
+            text = w['text'].strip()
+            if text.isdigit() and int(text) <= 100:  # Filtrar números razonables
+                valid_consecutivos.append(w)
+        
+        if not valid_consecutivos:
+            return []
+        
+        # Ordenar por posición vertical
+        valid_consecutivos.sort(key=lambda w: w['top'])
+        
+        # Crear bloques definiendo inicio y fin de cada item
+        blocks = []
+        for i, cons_word in enumerate(valid_consecutivos):
+            block = {
+                'consecutivo': cons_word['text'].strip(),
+                'top_start': cons_word['top'],
+                'top_end': valid_consecutivos[i + 1]['top'] if i + 1 < len(valid_consecutivos) 
+                           else end_limit  # Usar límite dinámico
+            }
+            blocks.append(block)
+        
+        return blocks
+    
+    def _extract_field_from_block(self, words: List[Dict], block: Dict, 
+                                   x_range: Tuple[float, float], 
+                                   multi_line: bool = False) -> Optional[str]:
+        """
+        Extrae un campo dentro de un bloque de item específico.
+        
+        Args:
+            words: Todas las palabras del documento
+            block: Diccionario con top_start y top_end del bloque
+            x_range: Rango X donde buscar el campo
+            multi_line: Si True, permite texto en múltiples líneas
+        """
+        # Filtrar palabras dentro del bloque y columna
+        block_words = [w for w in words if block['top_start'] <= w['top'] < block['top_end']]
+        column_words = self._get_words_in_column(block_words, x_range)
+        
+        if not column_words:
+            return None
+        
+        if multi_line:
+            # Agrupar por líneas y unir todas
+            groups = self._group_words_by_proximity(column_words)
+            lines = [self._join_words(group) for group in groups]
+            return ' '.join(lines).strip() if lines else None
+        else:
+            # Tomar solo la primera línea
+            groups = self._group_words_by_proximity(column_words)
+            return self._join_words(groups[0]) if groups else None
+    
+    def _extract_descripcion_smart(self, words: List[Dict], block: Dict) -> Optional[str]:
+        """
+        Extrae descripción de forma inteligente usando height como discriminador.
+        La descripción termina cuando aparecen palabras con height=7 (marca).
+        """
+        # Obtener todas las palabras del bloque en la columna de descripción
+        block_words = [w for w in words if block['top_start'] <= w['top'] < block['top_end']]
+        desc_words = self._get_words_in_column(block_words, self.COL_DESC_X)
+        
+        if not desc_words:
+            return None
+        
+        # Ordenar por top (verticalmente)
+        desc_words.sort(key=lambda w: (w['top'], w['x0']))
+        
+        # Agrupar por líneas
+        lines_groups = self._group_words_by_proximity(desc_words, y_tolerance=2.0)
+        
+        # Extraer descripción hasta encontrar palabras con height=7 (marca)
+        descripcion_lines = []
+        for group in lines_groups:
+            # Verificar si alguna palabra del grupo tiene height de marca
+            has_marca_height = any(self._is_marca_height(w) for w in group)
+            
+            if has_marca_height:
+                # Este renglón ya no es descripción, terminar
+                break
+            
+            # Agregar línea a descripción
+            line_text = self._join_words(group)
+            if line_text:
+                descripcion_lines.append(line_text)
+        
+        return ' '.join(descripcion_lines).strip() if descripcion_lines else None
+    
+    def _extract_secondary_fields(self, words: List[Dict], block: Dict) -> Dict[str, Optional[str]]:
+        """
+        Extrae campos secundarios (marca, modelo, submodelo, serie) usando rangos X precisos.
+        - Marca tiene height=7
+        - Modelo, submodelo y serie tienen height=8
+        """
+        # Obtener todas las palabras del bloque
+        block_words = [w for w in words if block['top_start'] <= w['top'] < block['top_end']]
+        
+        # Identificar línea donde termina la descripción (primera aparición de height=7)
+        descripcion_end_top = None
+        for word in sorted(block_words, key=lambda w: w['top']):
+            if self._is_marca_height(word):
+                descripcion_end_top = word['top']
+                break
+        
+        # Si no hay palabras con height=7, no hay campos secundarios
+        if descripcion_end_top is None:
+            return {
+                'marca': None,
+                'modelo': None,
+                'submodelo': None,
+                'numero_serie': None
+            }
+        
+        # Filtrar palabras después del fin de descripción
+        secondary_words = [w for w in block_words if w['top'] >= descripcion_end_top]
+        
+        # Inicializar campos
+        marca_parts = []
+        modelo_parts = []
+        submodelo_parts = []
+        serie_parts = []
+        
+        # Procesar cada palabra según su rango X y height
+        for word in secondary_words:
+            x0 = word['x0']
+            text = word['text'].strip()
+            height = self._get_word_height(word)
+            
+            # Marca: rango X de marca Y height=7
+            if self._is_in_range(x0, self.COL_MARCA_X) and self._is_marca_height(word):
+                marca_parts.append((word['x0'], text))
+            
+            # Modelo: rango X de modelo Y height=8
+            elif self._is_in_range(x0, self.COL_MODELO_X) and self._is_desc_modelo_height(word):
+                modelo_parts.append((word['x0'], text))
+            
+            # Submodelo: rango X de submodelo Y height=8
+            elif self._is_in_range(x0, self.COL_SUBMODELO_X) and self._is_desc_modelo_height(word):
+                submodelo_parts.append((word['x0'], text))
+            
+            # Serie: rango X de serie Y height=8
+            elif self._is_in_range(x0, self.COL_SERIE_X) and self._is_desc_modelo_height(word):
+                serie_parts.append((word['x0'], text))
+        
+        # Ordenar por x0 y unir
+        marca = ' '.join(text for _, text in sorted(marca_parts)) if marca_parts else None
+        modelo = ' '.join(text for _, text in sorted(modelo_parts)) if modelo_parts else None
+        submodelo = ' '.join(text for _, text in sorted(submodelo_parts)) if submodelo_parts else None
+        serie = ' '.join(text for _, text in sorted(serie_parts)) if serie_parts else None
+        
+        return {
+            'marca': marca,
+            'modelo': modelo,
+            'submodelo': submodelo,
+            'numero_serie': serie
+        }
+    
+    def _parse_numeric_value(self, value_str: Optional[str]) -> Optional[float]:
+        """
+        Convierte un string con formato numérico a float.
+        Maneja formatos como: 1,234.56 o 1234.56
+        """
+        if not value_str:
+            return None
+        
+        try:
+            # Remover comas y convertir a float
+            clean_value = value_str.replace(',', '')
+            return float(clean_value)
+        except (ValueError, AttributeError):
+            return None
+    
+    def extract_items(self, page_num: int = 0) -> DocumentoCOVE:
+        """
+        Extrae todos los items de una página del documento COVE y calcula totales.
+        
+        Args:
+            page_num: Número de página (0-indexed)
+        
+        Returns:
+            Objeto DocumentoCOVE con lista de items y totales
+        """
+        page = self.pdf.pages[page_num]
+        words = page.extract_words()
+        
+        # Detectar bloques de items
+        blocks = self._detect_item_blocks(words)
+        
+        if not blocks:
+            return DocumentoCOVE(items=[], total_valor_me=None, total_valor_usd=None)
+        
+        # Extraer información de cada bloque
+        items = []
+        total_me = 0.0
+        total_usd = 0.0
+        
+        for block in blocks:
+            item = ItemCOVE()
+            
+            # Consecutivo
+            item.consecutivo = block['consecutivo']
+            
+            # Descripción (usando extracción inteligente con height)
+            item.descripcion = self._extract_descripcion_smart(words, block)
+            
+            # Cantidad
+            item.cantidad = self._extract_field_from_block(
+                words, block, self.COL_CANT_X
+            )
+            
+            # UMC
+            item.umc = self._extract_field_from_block(
+                words, block, self.COL_UMC_X
+            )
+            
+            # Precio Unitario
+            item.precio_unitario = self._extract_field_from_block(
+                words, block, self.COL_PRECIO_X
+            )
+            
+            # Valor ME
+            item.valor_me = self._extract_field_from_block(
+                words, block, self.COL_VALOR_ME_X
+            )
+            
+            # Valor USD
+            item.valor_usd = self._extract_field_from_block(
+                words, block, self.COL_VALOR_USD_X
+            )
+            
+            # Campos secundarios (marca, modelo, submodelo, serie)
+            secondary = self._extract_secondary_fields(words, block)
+            item.marca = secondary['marca']
+            item.modelo = secondary['modelo']
+            item.submodelo = secondary['submodelo']
+            item.numero_serie = secondary['numero_serie']
+            
+            items.append(item)
+            
+            # Calcular totales
+            valor_me_num = self._parse_numeric_value(item.valor_me)
+            valor_usd_num = self._parse_numeric_value(item.valor_usd)
+            
+            if valor_me_num is not None:
+                total_me += valor_me_num
+            if valor_usd_num is not None:
+                total_usd += valor_usd_num
+        
+        return DocumentoCOVE(
+            items=items,
+            total_valor_me=total_me if total_me > 0 else None,
+            total_valor_usd=total_usd if total_usd > 0 else None
+        )
+    
+    def extract_all_items(self) -> Dict[int, DocumentoCOVE]:
+        """
+        Extrae items de todas las páginas del documento.
+        
+        Returns:
+            Diccionario con número de página como clave y DocumentoCOVE como valor
+        """
+        all_items = {}
+        for i, page in enumerate(self.pdf.pages):
+            doc = self.extract_items(i)
+            if doc.items:
+                all_items[i] = doc
+        return all_items
+    
+    def close(self):
+        """Cierra el archivo PDF"""
+        self.pdf.close()
+
+
+
 if __name__ == "__main__":
     import json
-    parser = COVEDocumentParser()
-    path = r"pdfs/cove xl.pdf"
+    path = r"pdfs/cove.pdf"
+    parser = COVEDocumentParser(path)
     document = parser.parse_pdf(path)
-    coors = parser.debug_show_coords(path)
+    # coors = parser.debug_show_coords(path)
+    # print(coors)
     
     print(json.dumps(document, indent=2, ensure_ascii=False))
-    # print(coors)
+    print("---------------------------------------------------------------")
+
+    extractor = COVEItemExtractor(path)
+    
+     # Extraer items de la primera página
+    documento = extractor.extract_items(0)
+    
+    # Mostrar resultados
+    for item in documento.items :
+        print(f"\n{'='*60}")
+        print(f"ITEM #{item.consecutivo}")
+        print(f"{'='*60}")
+        print(f"Descripción: {item.descripcion}")
+        print(f"Cantidad: {item.cantidad}")
+        print(f"UMC: {item.umc}")
+        print(f"Precio Unit: {item.precio_unitario}")
+        print(f"Valor ME: {item.valor_me}")
+        print(f"Valor USD: {item.valor_usd}")
+        print(f"Marca: {item.marca}")
+        print(f"Modelo: {item.modelo}")
+        print(f"Submodelo: {item.submodelo}")
+        print(f"No. Serie: {item.numero_serie}")
+    
+    
+    print(f"\n{'='*60}")
+    print(f"TOTALES")
+    print(f"{'='*60}")
+    print(f"Total Valor ME: {documento .total_valor_me:,.2f}" if documento .total_valor_me else "Total Valor ME: N/A")
+    print(f"Total Valor USD: {documento .total_valor_usd:,.2f}" if documento .total_valor_usd else "Total Valor USD: N/A")
+    # Cerrar el archivo
+    extractor.close()

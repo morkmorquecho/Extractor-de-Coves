@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Visualizador de Coordenadas PDF</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+        }
+        
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+            background: white;
+            border-radius: 12px;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+            overflow: hidden;
+        }
+        
+        .header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 30px;
+            text-align: center;
+        }
+        
+        .header h1 {
+            font-size: 2em;
+            margin-bottom: 10px;
+        }
+        
+        .header p {
+            opacity: 0.9;
+        }
+        
+        .main-content {
+            display: grid;
+            grid-template-columns: 1fr 400px;
+            gap: 20px;
+            padding: 20px;
+        }
+        
+        .canvas-section {
+            position: relative;
+            background: #f5f5f5;
+            border-radius: 8px;
+            padding: 20px;
+        }
+        
+        #pdf-canvas {
+            border: 2px solid #ddd;
+            border-radius: 4px;
+            cursor: crosshair;
+            max-width: 100%;
+            background: white;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+        }
+        
+        .info-panel {
+            background: #f9f9f9;
+            border-radius: 8px;
+            padding: 20px;
+            overflow-y: auto;
+            max-height: 800px;
+        }
+        
+        .upload-section {
+            margin-bottom: 20px;
+            padding: 20px;
+            background: white;
+            border-radius: 8px;
+            border: 2px dashed #667eea;
+            text-align: center;
+            cursor: pointer;
+            transition: all 0.3s;
+        }
+        
+        .upload-section:hover {
+            background: #f0f4ff;
+            border-color: #764ba2;
+        }
+        
+        .upload-section input {
+            display: none;
+        }
+        
+        .upload-label {
+            color: #667eea;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        
+        .coord-info {
+            background: white;
+            padding: 15px;
+            border-radius: 8px;
+            margin-bottom: 15px;
+            border-left: 4px solid #667eea;
+        }
+        
+        .coord-info h3 {
+            color: #667eea;
+            margin-bottom: 10px;
+            font-size: 1.1em;
+        }
+        
+        .coord-value {
+            display: flex;
+            justify-content: space-between;
+            padding: 8px 0;
+            border-bottom: 1px solid #eee;
+        }
+        
+        .coord-value:last-child {
+            border-bottom: none;
+        }
+        
+        .coord-label {
+            font-weight: 600;
+            color: #555;
+        }
+        
+        .coord-number {
+            font-family: 'Courier New', monospace;
+            color: #764ba2;
+            font-weight: bold;
+        }
+        
+        .selection-box {
+            position: absolute;
+            border: 2px solid #667eea;
+            background: rgba(102, 126, 234, 0.2);
+            pointer-events: none;
+        }
+        
+        .code-output {
+            background: #2d2d2d;
+            color: #f8f8f2;
+            padding: 15px;
+            border-radius: 8px;
+            font-family: 'Courier New', monospace;
+            font-size: 0.9em;
+            overflow-x: auto;
+            margin-top: 15px;
+        }
+        
+        .copy-btn {
+            background: #667eea;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: 600;
+            margin-top: 10px;
+            transition: all 0.3s;
+        }
+        
+        .copy-btn:hover {
+            background: #764ba2;
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+        }
+        
+        .instructions {
+            background: #fff3cd;
+            border-left: 4px solid #ffc107;
+            padding: 15px;
+            border-radius: 8px;
+            margin-bottom: 15px;
+        }
+        
+        .instructions ul {
+            padding-left: 20px;
+            margin-top: 10px;
+        }
+        
+        .instructions li {
+            margin: 5px 0;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>📍 Visualizador de Coordenadas PDF</h1>
+            <p>Herramienta para obtener coordenadas precisas de campos en documentos PDF</p>
+        </div>
+        
+        <div class="main-content">
+            <div class="canvas-section">
+                <div class="upload-section" onclick="document.getElementById('pdf-upload').click()">
+                    <label class="upload-label">
+                        📄 Haz clic para cargar un PDF
+                    </label>
+                    <input type="file" id="pdf-upload" accept="application/pdf">
+                </div>
+                <canvas id="pdf-canvas"></canvas>
+            </div>
+            
+            <div class="info-panel">
+                <div class="instructions">
+                    <h3>📝 Instrucciones</h3>
+                    <ul>
+                        <li>Carga tu PDF usando el botón de arriba</li>
+                        <li>Haz clic en cualquier punto para ver coordenadas</li>
+                        <li>Arrastra para seleccionar una región</li>
+                        <li>Usa el código generado en tu parser</li>
+                    </ul>
+                </div>
+                
+                <div id="click-coords" class="coord-info" style="display:none;">
+                    <h3>🎯 Punto Seleccionado</h3>
+                    <div class="coord-value">
+                        <span class="coord-label">X:</span>
+                        <span class="coord-number" id="click-x">-</span>
+                    </div>
+                    <div class="coord-value">
+                        <span class="coord-label">Y (top):</span>
+                        <span class="coord-number" id="click-y">-</span>
+                    </div>
+                </div>
+                
+                <div id="region-coords" class="coord-info" style="display:none;">
+                    <h3>📦 Región Seleccionada</h3>
+                    <div class="coord-value">
+                        <span class="coord-label">X0 (izq):</span>
+                        <span class="coord-number" id="region-x0">-</span>
+                    </div>
+                    <div class="coord-value">
+                        <span class="coord-label">Top:</span>
+                        <span class="coord-number" id="region-top">-</span>
+                    </div>
+                    <div class="coord-value">
+                        <span class="coord-label">X1 (der):</span>
+                        <span class="coord-number" id="region-x1">-</span>
+                    </div>
+                    <div class="coord-value">
+                        <span class="coord-label">Bottom:</span>
+                        <span class="coord-number" id="region-bottom">-</span>
+                    </div>
+                    <div class="coord-value">
+                        <span class="coord-label">Ancho:</span>
+                        <span class="coord-number" id="region-width">-</span>
+                    </div>
+                    <div class="coord-value">
+                        <span class="coord-label">Alto:</span>
+                        <span class="coord-number" id="region-height">-</span>
+                    </div>
+                    
+                    <div class="code-output" id="code-output"></div>
+                    <button class="copy-btn" onclick="copyCode()">📋 Copiar Código</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+        let pdfDoc = null;
+        let pageNum = 1;
+        let pageRendering = false;
+        let canvas = document.getElementById('pdf-canvas');
+        let ctx = canvas.getContext('2d');
+        let scale = 1.5;
+        let isSelecting = false;
+        let startX, startY;
+        let selectionBox = null;
+
+        document.getElementById('pdf-upload').addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if (file.type !== 'application/pdf') {
+                alert('Por favor selecciona un archivo PDF');
+                return;
+            }
+
+            const fileReader = new FileReader();
+            fileReader.onload = function() {
+                const typedarray = new Uint8Array(this.result);
+                
+                pdfjsLib.getDocument(typedarray).promise.then(function(pdf) {
+                    pdfDoc = pdf;
+                    renderPage(pageNum);
+                });
+            };
+            fileReader.readAsArrayBuffer(file);
+        });
+
+        function renderPage(num) {
+            pageRendering = true;
+            pdfDoc.getPage(num).then(function(page) {
+                const viewport = page.getViewport({scale: scale});
+                canvas.height = viewport.height;
+                canvas.width = viewport.width;
+
+                const renderContext = {
+                    canvasContext: ctx,
+                    viewport: viewport
+                };
+                
+                page.render(renderContext).promise.then(function() {
+                    pageRendering = false;
+                });
+            });
+        }
+
+        canvas.addEventListener('mousedown', function(e) {
+            const rect = canvas.getBoundingClientRect();
+            startX = (e.clientX - rect.left) / scale;
+            startY = (e.clientY - rect.top) / scale;
+            isSelecting = true;
+            
+            // Mostrar coordenadas de clic
+            document.getElementById('click-coords').style.display = 'block';
+            document.getElementById('click-x').textContent = startX.toFixed(2);
+            document.getElementById('click-y').textContent = startY.toFixed(2);
+        });
+
+        canvas.addEventListener('mousemove', function(e) {
+            if (!isSelecting) return;
+            
+            const rect = canvas.getBoundingClientRect();
+            const currentX = (e.clientX - rect.left) / scale;
+            const currentY = (e.clientY - rect.top) / scale;
+            
+            // Dibujar caja de selección
+            if (selectionBox) {
+                selectionBox.remove();
+            }
+            
+            selectionBox = document.createElement('div');
+            selectionBox.className = 'selection-box';
+            
+            const minX = Math.min(startX, currentX) * scale;
+            const minY = Math.min(startY, currentY) * scale;
+            const width = Math.abs(currentX - startX) * scale;
+            const height = Math.abs(currentY - startY) * scale;
+            
+            selectionBox.style.left = (rect.left + minX) + 'px';
+            selectionBox.style.top = (rect.top + minY) + 'px';
+            selectionBox.style.width = width + 'px';
+            selectionBox.style.height = height + 'px';
+            
+            document.body.appendChild(selectionBox);
+        });
+
+        canvas.addEventListener('mouseup', function(e) {
+            if (!isSelecting) return;
+            
+            const rect = canvas.getBoundingClientRect();
+            const endX = (e.clientX - rect.left) / scale;
+            const endY = (e.clientY - rect.top) / scale;
+            
+            isSelecting = false;
+            
+            if (Math.abs(endX - startX) > 5 || Math.abs(endY - startY) > 5) {
+                // Región seleccionada
+                const x0 = Math.min(startX, endX);
+                const x1 = Math.max(startX, endX);
+                const top = Math.min(startY, endY);
+                const bottom = Math.max(startY, endY);
+                const width = x1 - x0;
+                const height = bottom - top;
+                
+                document.getElementById('region-coords').style.display = 'block';
+                document.getElementById('region-x0').textContent = x0.toFixed(2);
+                document.getElementById('region-top').textContent = top.toFixed(2);
+                document.getElementById('region-x1').textContent = x1.toFixed(2);
+                document.getElementById('region-bottom').textContent = bottom.toFixed(2);
+                document.getElementById('region-width').textContent = width.toFixed(2);
+                document.getElementById('region-height').textContent = height.toFixed(2);
+                
+                // Generar código
+                const code = generateCode(x0, top, x1, bottom);
+                document.getElementById('code-output').textContent = code;
+            }
+        });
+
+        function generateCode(x0, top, x1, bottom) {
+            return `# Configuración de campo
+CAMPO_TOP = (${top.toFixed(2)}, ${bottom.toFixed(2)})
+CAMPO_X_RANGE = (${x0.toFixed(2)}, ${x1.toFixed(2)})
+
+# Extraer palabras en este rango
+campo_words = [w for w in words 
+               if ${top.toFixed(2)} <= w['top'] <= ${bottom.toFixed(2)}
+               and ${x0.toFixed(2)} <= w['x0'] <= ${x1.toFixed(2)}]
+
+# Unir texto
+campo_valor = ' '.join([w['text'] for w in campo_words])`;
+        }
+
+        function copyCode() {
+            const code = document.getElementById('code-output').textContent;
+            navigator.clipboard.writeText(code).then(function() {
+                const btn = event.target;
+                btn.textContent = '✅ Copiado!';
+                setTimeout(() => {
+                    btn.textContent = '📋 Copiar Código';
+                }, 2000);
+            });
+        }
+    </script>
+</body>
+</html>
