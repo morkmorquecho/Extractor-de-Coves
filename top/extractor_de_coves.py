@@ -1,7 +1,9 @@
 import re
-from typing import List, Dict, Any, Optional,Tuple
-import pdfplumber
+import unicodedata
+from typing import List, Dict, Any, Optional, Tuple
 from dataclasses import dataclass, asdict
+import pdfplumber
+import difflib
 
 class COVEDocumentParser:
     """
@@ -286,17 +288,41 @@ class ItemCOVE:
     submodelo: Optional[str] = None
     numero_serie: Optional[str] = None
 
+@dataclass
+class ProviderCove:
+    """Estructura de la info del proveedor"""
+    # nombre: Optional[str] = None
+    direccion: Optional[str] = None
+    cp: Optional[str] = None
+    tax_id: Optional[str] = None
+    vinculacion: Optional[str] = None
+
+
+@dataclass
+class InvoiceCove:
+    """Estructura de la info de la factura"""
+    numero_factura: Optional[str] = None
+    fecha_factura: Optional[str] = None
+    op_vucem: Optional[str] = None
+    num_exportador: Optional[str] = None
+    no_cove: Optional[str] = None
+    fec_de_recepcion: Optional[str] = None
+    no_certificado: Optional[str] = None
+    subdivision: Optional[str] = None
+    cert_origen: Optional[str] = None
+    sello: Optional[str] = None
+
 class COVEItemExtractor:
     """Extractor items de documentos COVE"""
+    #--------------------------------------------- METODOS PARA LA EXTRACCION DE FACTURA Y PROOVEDORES ----------------------------------------
     
     def __init__(self, pdf_path: str):
         self.pdf_path = pdf_path
         self.pdf = pdfplumber.open(pdf_path)
         
-        # Coordenadas "Y" para detección de secciones
-        self.ITEM_HEADER_TOP = 217.67
-        self.OBSERVACIONES_KEYWORD = "Observaciones"
-        self.TOTAL_TOP_MIN = 637
+        # Keywords para delimitar zona de items
+        self.START_KEYWORD = "Proveedor"
+        self.END_KEYWORD = "RCGMCE"
         
         # Rangos X para columnas principales
         self.COL_CONS_X = (20, 43)
@@ -306,6 +332,8 @@ class COVEItemExtractor:
         self.COL_PRECIO_X = (385, 450)
         self.COL_VALOR_ME_X = (450, 530)
         self.COL_VALOR_USD_X = (530, 600)
+
+
         
         # Para campos secundarios
         self.COL_MARCA_X = (43.00, 151.67)
@@ -313,27 +341,166 @@ class COVEItemExtractor:
         self.COL_SUBMODELO_X = (359.00, 466.33)
         self.COL_SERIE_X = (471.00, 575.00)
         
-        # Heights característicos, me permiten identificar de la parte de items que es marca y que no ademas marca el punto final de descripcion
+        # Heights característicos
         self.HEIGHT_MARCA = 7.0
         self.HEIGHT_DESC_MODELO = 8.0
         self.HEIGHT_TOLERANCE = 0.5
+
+    def normalize(self, s: str) -> str:
+        """Normaliza texto para comparar sin acentos, mayúsculas ni ruido."""
+        
+        if not s:      # ← evita explotar cuando s es None o vacío
+            return ""
+        
+        return ''.join(
+            c for c in unicodedata.normalize('NFD', s)
+            if unicodedata.category(c) != 'Mn'
+        ).lower().strip()
     
-    #El texto de observaciones del cove .... invadia marca
-    def _find_observaciones_top(self, words: List[Dict]) -> Optional[float]:
-        """Encuentra la coordenada Y donde comienza 'Observaciones'"""
-        for i, word in enumerate(words):
-            if word['text'].strip().lower() == self.OBSERVACIONES_KEYWORD.lower():
-                target_top = word['top']
-                words_before = [w for w in words[:i] if abs(w['top'] - target_top) <= 15]
-                
-                if len(words_before) >= 2:
-                    return words_before[-2]['top']
-                elif words_before:
-                    return words_before[0]['top']
-                else:
-                    return target_top
+    def extract_between_words(self, all_words, word_start, word_end):
+        # Unir TODO el texto en un solo string
+        texto = " ".join(w["text"] for w in all_words)
+        texto_norm = self.normalize(texto)
+        start_norm = self.normalize(word_start)
+        end_norm = self.normalize(word_end)
+
+        patron = rf"{re.escape(start_norm)}\s+(.*?)\s+{re.escape(end_norm)}"
+        match = re.search(patron, texto_norm, flags=re.IGNORECASE)
+
+        if match:
+            return match.group(1).strip()
         return None
     
+    def extract_next_word(self, all_words, target):
+        """
+        Devuelve la palabra que aparece inmediatamente después de `target`.
+        """
+        if not target:
+            return None
+        
+        target_norm = self.normalize(target)
+
+        for i, w in enumerate(all_words):
+            if self.normalize(w["text"]).lower() == target.lower():
+                if i + 1 < len(all_words):
+                    return all_words[i + 1]["text"]
+                return None
+        return None
+    
+    def extract_previous_word(self, all_words, target):
+        """
+        Devuelve la palabra que aparece inmediatamente ANTES de `target`.
+        """
+        if not target:
+            return None
+        
+        target_norm = self.normalize(target)
+
+        for i, w in enumerate(all_words):
+            if self.normalize(w["text"]) == target_norm:
+                if i - 1 >= 0:
+                    return all_words[i - 1]["text"]
+                return None  
+
+        return None
+    
+    def extract_closest_word(self, all_words, target, cutoff=0.6):
+        """
+        Devuelve la palabra más parecida a `target` usando similitud difusa.
+        cutoff = similitud mínima (0 a 1).
+        """
+        words = [w["text"] for w in all_words]
+
+        matches = difflib.get_close_matches(target, words, n=1, cutoff=cutoff)
+
+        if matches:
+            return matches[0]
+        return None
+
+    def exists_in_words(self, all_words, text):
+        """
+        Verifica si 'text' (palabra o frase) aparece en all_words.
+        Retorna True / False.
+        """
+        if not text:
+            return False
+
+        target = self.normalize(text)
+
+        for w in all_words:
+            if 'text' not in w:
+                continue
+
+            if self.normalize(w['text']) == target:
+                return True
+
+        return False
+
+    def exists_similar_word(self, all_words, text, threshold):
+        """
+        Retorna True si existe una palabra parecida a 'text' en all_words.
+        threshold controla qué tan estricta es la comparación (0–1).
+        """
+        if not text:
+            return False
+
+        target = self.normalize(text)
+
+        # Normalizamos todas las palabras del PDF
+        words_norm = [self.normalize(w['text']) for w in all_words if 'text' in w]
+
+        # Busca coincidencias aproximadas
+        matches = difflib.get_close_matches(target, words_norm, n=1, cutoff=threshold)
+
+        return len(matches) > 0
+
+    #-------------------------------------------------------------------------------------------------------------------------------------------
+
+    def _extract_all_words(self) -> List[Dict]:
+        """Extrae todas las palabras de todas las páginas del PDF"""
+        all_words = []
+        cumulative_height = 0
+        
+        for page_num, page in enumerate(self.pdf.pages):
+            words = page.extract_words()
+            
+            # Ajustar coordenadas Y según la página acumulada
+            for word in words:
+                adjusted_word = word.copy()
+                adjusted_word['top'] = word['top'] + cumulative_height
+                adjusted_word['bottom'] = word['bottom'] + cumulative_height
+                adjusted_word['page'] = page_num
+                all_words.append(adjusted_word)
+            
+            # Acumular altura de la página
+            cumulative_height += page.height
+        
+        return all_words
+
+    def _find_all_items_boundaries(self, words: List[Dict]) -> List[Tuple[float, float]]:
+        """Encuentra todas las coordenadas Y de las tablas (Cons -> RCGMCE)"""
+        boundaries = []
+        start_top = None
+        
+        for word in words:
+            text = word['text'].strip()
+            
+            # Buscar inicio (Cons)
+            if text == self.START_KEYWORD:
+                if start_top is not None:
+                    # Si ya había un inicio sin cierre, lo ignoramos
+                    pass
+                start_top = word['bottom']  # Comenzar después de "Cons"
+            
+            # Buscar fin (RCGMCE)
+            elif self.END_KEYWORD in text and start_top is not None:
+                end_top = word['top']  # Terminar antes de "RCGMCE"
+                boundaries.append((start_top, end_top))
+                start_top = None  # Resetear para buscar la siguiente tabla
+        
+        return boundaries
+    
+    #---------------------------------------- METODOS PARA LA EXTRACCION DE ITEMS ------------------------------------------------------------
     def _is_in_range(self, value: float, range_tuple: Tuple[float, float]) -> bool:
         """Verifica si un valor está dentro de un rango"""
         return range_tuple[0] <= value <= range_tuple[1]
@@ -385,19 +552,15 @@ class COVEItemExtractor:
         sorted_words = sorted(words, key=lambda w: w['x0'])
         return ' '.join(w['text'].strip() for w in sorted_words if w['text'].strip())
     
-    def _detect_item_blocks(self, words: List[Dict]) -> List[Dict]:
+    def _detect_item_blocks(self, words: List[Dict], start_top: float, end_top: float) -> List[Dict]:
         """Detecta bloques de items basandose en consecutivos numericos"""
-        observaciones_top = self._find_observaciones_top(words)
-        if observaciones_top:
-            end_limit = observaciones_top
-        else:
-            end_limit = self.TOTAL_TOP_MIN
+        # Filtrar palabras dentro del rango de items
+        item_words = [w for w in words if start_top <= w['top'] < end_top]
         
-        item_words = [w for w in words if w['top'] > self.ITEM_HEADER_TOP and 
-                      w['top'] < end_limit]
-        
+        # Obtener consecutivos
         consecutivos_words = self._get_words_in_column(item_words, self.COL_CONS_X)
         
+        # Validar consecutivos
         valid_consecutivos = []
         for w in consecutivos_words:
             text = w['text'].strip()
@@ -409,13 +572,14 @@ class COVEItemExtractor:
         
         valid_consecutivos.sort(key=lambda w: w['top'])
         
+        # Crear bloques
         blocks = []
         for i, cons_word in enumerate(valid_consecutivos):
             block = {
                 'consecutivo': cons_word['text'].strip(),
                 'top_start': cons_word['top'],
                 'top_end': valid_consecutivos[i + 1]['top'] if i + 1 < len(valid_consecutivos) 
-                           else end_limit
+                           else end_top
             }
             blocks.append(block)
         
@@ -524,95 +688,128 @@ class COVEItemExtractor:
         except (ValueError, AttributeError):
             return None
     
-    def extract_items(self, page_num: int = 0) -> Dict:
-        """
-        Extrae todos los items de una página del documento COVE.
-        
-        Args:
-            page_num: Número de página (0-indexed)
-        
-        Returns:
-            Diccionario con estructura:
-            {
-                "items": [...],
-                "totales": {
-                    "total_valor_me": float,
-                    "total_valor_usd": float
-                }
-            }
-        """
-        page = self.pdf.pages[page_num]
-        words = page.extract_words()
-        
-        blocks = self._detect_item_blocks(words)
-        
-        if not blocks:
+    def extract_items(self) -> Dict:
+        all_words = self._extract_all_words()
+        boundaries = self._find_all_items_boundaries(all_words)
+
+        if not boundaries:
             return {
-                "items": [],
-                "totales": {
-                    "total_valor_me": None,
-                    "total_valor_usd": None
-                }
+                "tablas": [],
+                "tablas_encontradas": 0,
+                "error": "No se encontraron tablas delimitadas por 'Cons' y 'RCGMCE'"
             }
+
+        tablas = []
+
+        # Procesar cada tabla detectada
+        for start_top, end_top in boundaries:
+
+            tabla_items = []
+            tabla_total_me = 0.0
+            tabla_total_usd = 0.0
+
+            blocks = self._detect_item_blocks(all_words, start_top, end_top)
+
+            #---------------------------------- Datos de la factura--------------------------------------------------------
+            # Extraer valores que se usan entre si
+            numero_factura_val = self.extract_next_word(all_words, 'Factura/Fecha:')
+            op_vucem_val = None
+            no_cove_val = None
+            fec_de_recepcion_val = None
+            no_certificado_val = None
+            sello_val = None
+
+            if self.exists_similar_word(all_words, 'Op. VUCEM:', 0.7):
+                op_vucem_val = self.extract_next_word(all_words, 'VUCEM:')
+                fecha_factura_val = self.extract_next_word(all_words, op_vucem_val)
+
+            else: 
+                fecha_factura_val = self.extract_previous_word(all_words, 'Cert.')
+
+            if self.exists_similar_word(all_words, 'No. COVE:',0.7):
+                no_cove_val = self.extract_between_words(all_words,'COVE:', 'Subdivision:')
+            
+            if self.exists_similar_word(all_words, 'No. Certificado:',0.8):
+                no_certificado_val = self.extract_next_word(all_words, 'Certificado:')
+                sello_val = self.extract_between_words(all_words, no_certificado_val,'Cons') 
         
-        items = []
-        total_me = 0.0
-        total_usd = 0.0
-        
-        for block in blocks:
-            item = ItemCOVE()
-            
-            item.consecutivo = block['consecutivo']
-            item.descripcion = self._extract_descripcion_smart(words, block)
-            item.cantidad = self._extract_field_from_block(words, block, self.COL_CANT_X)
-            item.umc = self._extract_field_from_block(words, block, self.COL_UMC_X)
-            item.precio_unitario = self._extract_field_from_block(words, block, self.COL_PRECIO_X)
-            item.valor_me = self._extract_field_from_block(words, block, self.COL_VALOR_ME_X)
-            item.valor_usd = self._extract_field_from_block(words, block, self.COL_VALOR_USD_X)
-            
-            secondary = self._extract_secondary_fields(words, block)
-            item.marca = secondary['marca']
-            item.modelo = secondary['modelo']
-            item.submodelo = secondary['submodelo']
-            item.numero_serie = secondary['numero_serie']
-            
-            # Convertir item a diccionario
-            items.append(asdict(item))
-            
-            # Calcular totales
-            valor_me_num = self._parse_numeric_value(item.valor_me)
-            valor_usd_num = self._parse_numeric_value(item.valor_usd)
-            
-            if valor_me_num is not None:
-                total_me += valor_me_num
-            if valor_usd_num is not None:
-                total_usd += valor_usd_num
-        
+
+            if self.exists_similar_word(all_words, 'Fec. de Recepción:', 0.5):
+                fec_de_recepcion_val = self.extract_closest_word(all_words, 'Recepcion:')
+
+            invoice = InvoiceCove(
+                numero_factura   = numero_factura_val,
+                fecha_factura    = fecha_factura_val,
+                subdivision      = self.extract_next_word(all_words, 'Subdivision:'),
+                cert_origen      = self.extract_next_word(all_words, 'Origen:'),
+
+                op_vucem         = op_vucem_val,
+                no_cove          = no_cove_val ,
+                fec_de_recepcion = fec_de_recepcion_val.replace('Recepción:', '').strip() if fec_de_recepcion_val else None,
+                no_certificado   = no_certificado_val,
+                sello            = sello_val.replace('sello:', '').strip() if sello_val else None,
+            )
+            invoice_dict = asdict(invoice)
+
+            # ---------------------------------- Datos del proveedor ------------------------------------------------------
+            provider = ProviderCove(
+                direccion                  = self.extract_between_words(all_words, 'Destinatario', 'C.P'),
+                cp                      = self.extract_previous_word(all_words, 'TAX').replace('C.P.', '').strip(),
+                tax_id                  = self.extract_between_words(all_words, 'ID', 'Existe'),
+                vinculacion             = self.extract_between_words(all_words, 'Vinculacion:', 'Factura'),
+            )
+            provider_dict = asdict(provider)
+
+            # ------------------------- Procesar items -------------------------
+            for block in blocks:
+                item = ItemCOVE()
+
+                item.consecutivo = block['consecutivo']
+                item.descripcion = self._extract_descripcion_smart(all_words, block)
+                item.cantidad = self._extract_field_from_block(all_words, block, self.COL_CANT_X)
+                item.umc = self._extract_field_from_block(all_words, block, self.COL_UMC_X)
+                item.precio_unitario = self._extract_field_from_block(all_words, block, self.COL_PRECIO_X)
+                item.valor_me = self._extract_field_from_block(all_words, block, self.COL_VALOR_ME_X)
+                item.valor_usd = self._extract_field_from_block(all_words, block, self.COL_VALOR_USD_X)
+
+                secondary = self._extract_secondary_fields(all_words, block)
+                item.marca = secondary['marca']
+                item.modelo = secondary['modelo']
+                item.submodelo = secondary['submodelo']
+                item.numero_serie = secondary['numero_serie']
+
+                item_dict = asdict(item)
+                tabla_items.append(item_dict)
+
+                # Acumular totales
+                valor_me_num = self._parse_numeric_value(item.valor_me)
+                valor_usd_num = self._parse_numeric_value(item.valor_usd)
+
+                if valor_me_num:
+                    tabla_total_me += valor_me_num
+                if valor_usd_num:
+                    tabla_total_usd += valor_usd_num
+
+            # ---------------------------------------- Unir datoss --------------------------------------
+            tablas.append({
+                "invoice": invoice_dict,
+                "provider": provider_dict,
+                "items": tabla_items,
+                "total_me": tabla_total_me,
+                "total_usd": tabla_total_usd
+            })
+
         return {
-            "items": items,
-            "totales": {
-                "total_valor_me": round(total_me, 2) if total_me > 0 else None,
-                "total_valor_usd": round(total_usd, 2) if total_usd > 0 else None
-            }
+            "tablas": tablas,
+            "tablas_encontradas": len(tablas)
         }
-    
-    def extract_all_items(self) -> Dict[int, Dict]:
-        """
-        Extrae items de todas las páginas del documento.
-        
-        Returns:
-            Diccionario con número de página como clave y documento como valor
-        """
-        all_items = {}
-        for i, page in enumerate(self.pdf.pages):
-            doc = self.extract_items(i)
-            if doc["items"]:
-                all_items[i] = doc
-        return all_items
-    
+
+
+
     def close(self):
         """Cierra el archivo PDF"""
         self.pdf.close()
+
 
 
 if __name__ == "__main__":

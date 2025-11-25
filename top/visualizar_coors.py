@@ -213,7 +213,7 @@ class PDFCoordinateFinder:
 # ============= EJEMPLO DE USO =============
 if __name__ == "__main__":
     # Inicializar con tu PDF
-    finder = PDFCoordinateFinder("pdfs/cove2.pdf")
+    finder = PDFCoordinateFinder("../pdfs/cove grande.pdf")
     
     # # 1. Ver todas las palabras con coordenadas
     print(finder.show_all_words_with_coords(page_num=0))
